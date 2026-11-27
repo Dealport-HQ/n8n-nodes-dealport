@@ -1,0 +1,19 @@
+{
+  "node": "n8n-nodes-dealport.dealport",
+  "nodeVersion": "1.0",
+  "codexVersion": "1.0",
+  "categories": ["Sales", "Data & Storage"],
+  "resources": {
+    "credentialDocumentation": [
+      {
+        "url": "https://app.dealport.com/connect?tab=keys"
+      }
+    ],
+    "primaryDocumentation": [
+      {
+        "url": "https://dealport.com/docs"
+      }
+    ]
+  },
+  "alias": ["Dealport", "SMB", "Companies", "Buildings", "Owners", "Origination"]
+}

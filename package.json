@@ -1,0 +1,56 @@
+{
+  "name": "n8n-nodes-dealport",
+  "version": "0.1.0",
+  "description": "Official Dealport community node and AI Agent tool for n8n: search 28M+ US private companies, commercial buildings, cited Records, and verified human owners.",
+  "keywords": [
+    "n8n-community-node-package",
+    "dealport",
+    "smb",
+    "enrichment",
+    "real-estate",
+    "origination",
+    "leads"
+  ],
+  "license": "MIT",
+  "homepage": "https://dealport.com/docs",
+  "author": {
+    "name": "Dealport",
+    "url": "https://dealport.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Dealport-HQ/n8n-nodes-dealport.git"
+  },
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "strict": true,
+    "credentials": [
+      "dist/credentials/DealportApi.credentials.js"
+    ],
+    "nodes": [
+      "dist/nodes/Dealport/Dealport.node.js"
+    ]
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc && node scripts/copy-assets.mjs",
+    "build:watch": "tsc --watch",
+    "test": "npm run build && node --test test/dealport.node.test.js",
+    "prepublishOnly": "npm test"
+  },
+  "peerDependencies": {
+    "n8n-workflow": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "n8n-workflow": "^1.120.0",
+    "typescript": "^5.8.0"
+  }
+}

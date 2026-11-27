@@ -1,0 +1,55 @@
+name: Publish npm Package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Validate tests and tarball without publishing to npm"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: "https://registry.npmjs.org"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - name: Verify release tag matches package.json version
+        if: github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          tag_ver="${GITHUB_REF_NAME#v}"
+          pkg_ver="$(node -p "require('./package.json').version")"
+          if [ "$tag_ver" != "$pkg_ver" ]; then
+            echo "::error::Release tag ($GITHUB_REF_NAME) does not match package.json version ($pkg_ver)."
+            exit 1
+          fi
+      - run: npm test
+      - run: npm pack --dry-run
+      - name: Publish to npmjs.org
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          DRY_RUN_INPUT: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${DRY_RUN_INPUT}" = "true" ]; then
+            echo "Dry-run validation succeeded."
+            exit 0
+          fi
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN secret is not configured on Dealport-HQ/n8n-nodes-dealport."
+            exit 1
+          fi
+          npm publish --access public --provenance || npm publish --access public
