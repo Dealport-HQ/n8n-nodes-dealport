@@ -1,0 +1,13 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "Dealport n8n Node",
+  "description": "Official Dealport community node and AI Agent tool for n8n (n8n-nodes-dealport): search 28M+ US private companies, commercial buildings, cited Records, Projects, and verified human owners.",
+  "folders": [],
+  "excludeFolders": ["dist", "test", "scripts"],
+  "excludeFiles": ["LICENSE"],
+  "rules": [
+    "Set usableAsTool: true or attach the Dealport node directly to n8n AI Agent nodes for autonomous US SMB market sizing and cited Record lookup.",
+    "Always run Company -> Preview ($0.00) first to verify total matching US company count before opening paid Records."
+  ],
+  "previousVersions": []
+}
