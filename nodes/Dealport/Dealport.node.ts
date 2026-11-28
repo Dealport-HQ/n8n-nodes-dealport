@@ -303,11 +303,25 @@ const companyBuyBoxFields: INodeProperties[] = [
         description: 'Company website host or registrable domain',
       },
       {
+        displayName: 'Exclude Franchises',
+        name: 'excludeFranchises',
+        type: 'boolean',
+        default: false,
+        description: 'Whether to exclude franchise brand operators so only non-franchised businesses match',
+      },
+      {
         displayName: 'Filed Revenue Only',
         name: 'filedRevenueOnly',
         type: 'boolean',
         default: false,
         description: 'Whether to restrict to primary filed revenue (CMS cost reports or PPP filings)',
+      },
+      {
+        displayName: 'Founded Before Year',
+        name: 'foundedBefore',
+        type: 'number',
+        default: 0,
+        description: 'Only companies with a filed formation or officer-registry year on or before this year (e.g. 2006; 0 to ignore)',
       },
       {
         displayName: 'Licensed',
@@ -387,6 +401,21 @@ const companyBuyBoxFields: INodeProperties[] = [
         description: 'Comma-separated online store product categories',
       },
       {
+        displayName: 'Signal Window (Days)',
+        name: 'signalDays',
+        type: 'number',
+        default: 0,
+        description: 'Restrict signals to filings or observations within the last N days (e.g. 90; 0 to ignore)',
+      },
+      {
+        displayName: 'Signals',
+        name: 'signals',
+        type: 'string',
+        default: '',
+        placeholder: 'hiring_signal, sba_loan, gov_contract',
+        description: 'Comma-separated lower-middle-market catalyst signals (e.g. hiring_signal, news_signal, exec_hire, sba_loan, ucc_lien, gov_contract, succession_20yr)',
+      },
+      {
         displayName: 'Size Unknown Included',
         name: 'sizeUnknown',
         type: 'boolean',
@@ -447,6 +476,7 @@ function buildCompanyFilters(
   setArrayField('cities', splitCsvList(additional.cities));
   setArrayField('care_types', splitCsvList(additional.careTypes));
   setArrayField('sells', splitCsvList(additional.sells));
+  setArrayField('signals', splitCsvList(additional.signals));
 
   if (typeof additional.domain === 'string' && additional.domain.trim()) {
     out.domain = additional.domain.trim();
@@ -463,7 +493,14 @@ function buildCompanyFilters(
   if (Number(additional.minReviews) > 0) {
     out.min_reviews = Number(additional.minReviews);
   }
+  if (Number(additional.foundedBefore) >= 1800 && Number(additional.foundedBefore) <= 2100) {
+    out.founded_before = Math.round(Number(additional.foundedBefore));
+  }
+  if (Number(additional.signalDays) > 0) {
+    out.signal_days = Math.round(Number(additional.signalDays));
+  }
 
+  setBoolField('exclude_franchises', additional.excludeFranchises);
   setBoolField('filed_revenue_only', additional.filedRevenueOnly);
   setBoolField('size_unknown', additional.sizeUnknown);
   setBoolField('medicare', additional.medicare);
@@ -738,6 +775,20 @@ export class Dealport implements INodeType {
         },
         description:
           'Whether to also fetch GET /api/v1/records/{id}/evidence ($0.00) and attach primary filing citations under evidence',
+      },
+      {
+        displayName: 'Include Facility Site Intelligence ($0.00)',
+        name: 'includeSite',
+        type: 'boolean',
+        default: false,
+        displayOptions: {
+          show: {
+            resource: ['company'],
+            operation: ['getRecord'],
+          },
+        },
+        description:
+          'Whether to pass include_site=1 ($0.00) to attach point-scoped physical facility, utility, floodplain, and environmental screening metrics',
       },
 
       // ------------------------------------------------------------------
@@ -1522,7 +1573,9 @@ export class Dealport implements INodeType {
               });
             }
             const encodedId = encodeURIComponent(recordId);
-            const recordRes = await dealportApiRequest(this, 'GET', `/api/v1/records/${encodedId}`);
+            const includeSite = Boolean(this.getNodeParameter('includeSite', i, false));
+            const recordQs: IDataObject = includeSite ? { include_site: '1' } : {};
+            const recordRes = await dealportApiRequest(this, 'GET', `/api/v1/records/${encodedId}`, recordQs);
             const includeEvidence = Boolean(this.getNodeParameter('includeEvidence', i, false));
             if (includeEvidence) {
               const evidenceRes = await dealportApiRequest(
