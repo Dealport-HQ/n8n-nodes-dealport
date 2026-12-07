@@ -29,14 +29,6 @@ export class DealportApi implements ICredentialType {
       description:
         'Workspace API key created at https://app.dealport.com/connect?tab=keys (starts with a $5.00 free USD balance)',
     },
-    {
-      displayName: 'Base URL',
-      name: 'baseUrl',
-      type: 'string',
-      default: 'https://app.dealport.com',
-      required: true,
-      description: 'Base URL of the Dealport API service',
-    },
   ];
 
   authenticate: IAuthenticateGeneric = {
@@ -50,7 +42,7 @@ export class DealportApi implements ICredentialType {
 
   test: ICredentialTestRequest = {
     request: {
-      baseURL: '={{$credentials.baseUrl.replace(/\\/+$/, "")}}',
+      baseURL: 'https://app.dealport.com',
       url: '/api/v1/balance',
       method: 'GET',
     },
