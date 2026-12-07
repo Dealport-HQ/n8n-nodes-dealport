@@ -31,6 +31,7 @@ function createMockExecuteContext({
   credentials,
   continueOnFail = false,
   nodeDescription,
+  requestHandler,
 }) {
   const defaults = buildParameterDefaults(nodeDescription);
   const credentialDef = new DealportApi();
@@ -63,7 +64,7 @@ function createMockExecuteContext({
       return defaults[name];
     },
     helpers: {
-      httpRequestWithAuthentication: async function (credName, requestOptions) {
+      httpRequestWithAuthentication: requestHandler ?? async function (credName, requestOptions) {
         assert.equal(credName, 'dealportApi');
         assert.equal(credentialDef.authenticate.type, 'generic');
 
@@ -86,6 +87,10 @@ function createMockExecuteContext({
           bodyPayload = JSON.stringify(requestOptions.body);
         }
 
+        const localUrl = new URL(credentials.baseUrl);
+        urlObj.protocol = localUrl.protocol;
+        urlObj.hostname = localUrl.hostname;
+        urlObj.port = localUrl.port;
         const res = await fetch(urlObj, {
           method: requestOptions.method ?? 'GET',
           headers,
@@ -391,11 +396,10 @@ describe('n8n-nodes-dealport community package & execution suite', () => {
     assert.equal(cred.displayName, 'Dealport API');
     assert.equal(cred.documentationUrl, 'https://dealport.com/docs');
     const apiKeyProp = cred.properties.find((p) => p.name === 'apiKey');
-    const baseUrlProp = cred.properties.find((p) => p.name === 'baseUrl');
     assert.equal(apiKeyProp.typeOptions.password, true);
     assert.equal(apiKeyProp.default, '');
-    assert.equal(baseUrlProp.default, 'https://app.dealport.com');
     assert.equal(cred.authenticate.properties.headers.Authorization, '=Bearer {{$credentials.apiKey}}');
+    assert.equal(cred.test.request.baseURL, 'https://app.dealport.com');
     assert.equal(cred.test.request.url, '/api/v1/balance');
     assert.equal(cred.test.request.method, 'GET');
 
@@ -872,5 +876,58 @@ describe('n8n-nodes-dealport community package & execution suite', () => {
         assert.equal(regex.test(content), false, `Forbidden retired V4 term (${regex}) in ${rel}`);
       }
     }
+  });
+
+  it('rejects non-finite deep research polling bounds before polling can run unbounded', async () => {
+    const node = new Dealport();
+    let requestsSeen = 0;
+    const requestHandler = async (_credName, requestOptions) => {
+      requestsSeen += 1;
+      if (requestsSeen > 5) throw new Error('poll-limit-reached');
+      if (requestOptions.method === 'POST') {
+        return { research_id: RESEARCH_UUID, status: 'running' };
+      }
+      return { research_id: RESEARCH_UUID, status: 'running' };
+    };
+
+    await assert.rejects(
+      () =>
+        node.execute.call(
+          createMockExecuteContext({
+            nodeDescription: node.description,
+            credentials: { apiKey: 'dp_local_test', baseUrl },
+            requestHandler,
+            parameters: {
+              resource: 'company',
+              operation: 'deepResearch',
+              researchCompanyId: SAMPLE_UUID_1,
+              waitForCompletion: true,
+              pollIntervalMs: 'not-a-number',
+              maxWaitSeconds: 180,
+            },
+          }),
+        ),
+      (err) => err instanceof NodeOperationError && /finite numbers/.test(err.message),
+    );
+    assert.equal(requestsSeen, 1);
+  });
+
+  it('never derives request origins from credential fields', async () => {
+    const node = new Dealport();
+    let requestUrl;
+    const requestHandler = async (_credName, requestOptions) => {
+      requestUrl = requestOptions.url;
+      return { data: { balance_usd: 0 } };
+    };
+
+    await node.execute.call(
+      createMockExecuteContext({
+        nodeDescription: node.description,
+        credentials: { apiKey: 'dp_local_test', baseUrl: 'http://127.0.0.1:9' },
+        requestHandler,
+        parameters: { resource: 'account', operation: 'getBalance' },
+      }),
+    );
+    assert.equal(requestUrl, 'https://app.dealport.com/api/v1/balance');
   });
 });

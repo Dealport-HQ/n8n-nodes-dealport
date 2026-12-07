@@ -12,6 +12,7 @@ import type {
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DEALPORT_API_BASE_URL = 'https://app.dealport.com';
 
 function splitCsvList(raw: unknown): string[] {
   if (Array.isArray(raw)) {
@@ -40,16 +41,9 @@ async function dealportApiRequest(
   qs: IDataObject = {},
   body?: IDataObject,
 ): Promise<IDataObject> {
-  const credentials = await context.getCredentials('dealportApi');
-  const rawBaseUrl =
-    typeof credentials?.baseUrl === 'string' && credentials.baseUrl.trim()
-      ? credentials.baseUrl.trim()
-      : 'https://app.dealport.com';
-  const baseUrl = rawBaseUrl.replace(/\/+$/, '');
-
   const options: IHttpRequestOptions = {
     method,
-    url: `${baseUrl}${path}`,
+    url: `${DEALPORT_API_BASE_URL}${path}`,
     json: true,
     headers: {
       Accept: 'application/json',
@@ -1670,13 +1664,22 @@ export class Dealport implements INodeType {
               this.getNodeParameter('waitForCompletion', i, false),
             );
             if (waitForCompletion) {
+              const rawPollIntervalMs = Number(this.getNodeParameter('pollIntervalMs', i, 2000));
+              const rawMaxWaitSeconds = Number(this.getNodeParameter('maxWaitSeconds', i, 180));
+              if (!Number.isFinite(rawPollIntervalMs) || !Number.isFinite(rawMaxWaitSeconds)) {
+                throw new NodeOperationError(
+                  this.getNode(),
+                  'Poll interval and maximum wait must be finite numbers.',
+                  { itemIndex: i },
+                );
+              }
               const intervalMs = Math.max(
                 20,
-                Number(this.getNodeParameter('pollIntervalMs', i, 2000)),
+                rawPollIntervalMs,
               );
               const maxWaitSeconds = Math.max(
                 1,
-                Number(this.getNodeParameter('maxWaitSeconds', i, 180)),
+                rawMaxWaitSeconds,
               );
               const deadline = Date.now() + maxWaitSeconds * 1000;
               const getStatus = (payload: IDataObject): string => {

@@ -29,7 +29,6 @@ npm install n8n-nodes-dealport
 1. Sign in at [app.dealport.com/connect?tab=keys](https://app.dealport.com/connect?tab=keys) and create a workspace API key (`dp_live_...`).
 2. In n8n, create a new **Dealport API** credential:
    - **API Key:** `dp_live_...`
-   - **Base URL:** `https://app.dealport.com` (default)
 3. Click **Save** -> n8n verifies your key via `GET /api/v1/balance` for **$0.00**.
 
 ---
