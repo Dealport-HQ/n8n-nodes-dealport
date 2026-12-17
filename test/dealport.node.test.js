@@ -6,14 +6,19 @@ const { createServer } = require('node:http');
 const { join, relative, resolve } = require('node:path');
 const { after, before, describe, it } = require('node:test');
 
-const { NodeApiError, NodeOperationError } = require('n8n-workflow');
+const { Expression, NodeApiError, NodeOperationError } = require('n8n-workflow');
 const { DealportApi } = require('../dist/credentials/DealportApi.credentials.js');
+const {
+  DEFAULT_DEALPORT_BASE_URL,
+  resolveDealportBaseUrl,
+} = require('../dist/credentials/dealportBaseUrl.js');
 const { Dealport } = require('../dist/nodes/Dealport/Dealport.node.js');
 
 const REPO_ROOT = resolve(__dirname, '..');
 const SAMPLE_UUID_1 = '11111111-2222-3333-4444-555555555555';
 const SAMPLE_UUID_2 = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
 const RESEARCH_UUID = '99999999-8888-7777-6666-555555555555';
+let defaultMockServerUrl;
 
 function buildParameterDefaults(nodeDescription) {
   const defaults = {};
@@ -31,6 +36,8 @@ function createMockExecuteContext({
   credentials,
   continueOnFail = false,
   nodeDescription,
+  mockServerUrl = defaultMockServerUrl,
+  requestHandler,
 }) {
   const defaults = buildParameterDefaults(nodeDescription);
   const credentialDef = new DealportApi();
@@ -63,12 +70,22 @@ function createMockExecuteContext({
       return defaults[name];
     },
     helpers: {
-      httpRequestWithAuthentication: async function (credName, requestOptions) {
-        assert.equal(credName, 'dealportApi');
-        assert.equal(credentialDef.authenticate.type, 'generic');
+      httpRequestWithAuthentication:
+        requestHandler ??
+        async function (credName, requestOptions) {
+          assert.equal(credName, 'dealportApi');
+          assert.equal(credentialDef.authenticate.type, 'generic');
 
-        const urlObj = new URL(requestOptions.url);
-        if (requestOptions.qs && typeof requestOptions.qs === 'object') {
+          const urlObj = new URL(requestOptions.url);
+          if (mockServerUrl) {
+            const expectedOrigin = credentials.baseUrl ?? DEFAULT_DEALPORT_BASE_URL;
+            assert.equal(urlObj.origin, expectedOrigin);
+            const target = new URL(mockServerUrl);
+            urlObj.protocol = target.protocol;
+            urlObj.hostname = target.hostname;
+            urlObj.port = target.port;
+          }
+          if (requestOptions.qs && typeof requestOptions.qs === 'object') {
           for (const [k, v] of Object.entries(requestOptions.qs)) {
             if (v !== undefined && v !== null) {
               urlObj.searchParams.set(k, String(v));
@@ -109,7 +126,8 @@ function createMockExecuteContext({
 
 describe('n8n-nodes-dealport community package & execution suite', () => {
   let server;
-  let baseUrl;
+  let mockServerUrl;
+  const baseUrl = DEFAULT_DEALPORT_BASE_URL;
   let requests = [];
   let researchPolls = 0;
 
@@ -350,10 +368,12 @@ describe('n8n-nodes-dealport community package & execution suite', () => {
     });
 
     await new Promise((resolveListen) => server.listen(0, '127.0.0.1', resolveListen));
-    baseUrl = `http://127.0.0.1:${server.address().port}`;
+    mockServerUrl = `http://127.0.0.1:${server.address().port}`;
+    defaultMockServerUrl = mockServerUrl;
   });
 
   after(async () => {
+    defaultMockServerUrl = undefined;
     if (server) {
       await new Promise((resolveClose) => server.close(resolveClose));
     }
@@ -394,6 +414,12 @@ describe('n8n-nodes-dealport community package & execution suite', () => {
     const baseUrlProp = cred.properties.find((p) => p.name === 'baseUrl');
     assert.equal(apiKeyProp.typeOptions.password, true);
     assert.equal(apiKeyProp.default, '');
+    assert.equal(baseUrlProp.type, 'options');
+    assert.equal(baseUrlProp.noDataExpression, true);
+    assert.deepEqual(
+      baseUrlProp.options.map((o) => o.value),
+      ['https://app.dealport.com', 'https://api.dealport.com', 'https://staging.dealport.com'],
+    );
     assert.equal(baseUrlProp.default, 'https://app.dealport.com');
     assert.equal(cred.authenticate.properties.headers.Authorization, '=Bearer {{$credentials.apiKey}}');
     assert.equal(cred.test.request.url, '/api/v1/balance');
@@ -872,5 +898,262 @@ describe('n8n-nodes-dealport community package & execution suite', () => {
         assert.equal(regex.test(content), false, `Forbidden retired V4 term (${regex}) in ${rel}`);
       }
     }
+  });
+
+  it('rejects untrusted Dealport baseUrl values and accepts trusted HTTPS dealport.com origins (DEAL2-2189)', async () => {
+    const validCases = [
+      ['https://app.dealport.com', 'https://app.dealport.com'],
+      ['https://app.dealport.com/', 'https://app.dealport.com'],
+      ['https://staging.dealport.com', 'https://staging.dealport.com'],
+      ['https://api.dealport.com', 'https://api.dealport.com'],
+      ['https://dealport.com', 'https://dealport.com'],
+      ['https://app.dealport.com:443', 'https://app.dealport.com'],
+      ['https://app.dealport.com:443/', 'https://app.dealport.com'],
+      ['  HTTPS://APP.DEALPORT.COM/  ', 'https://app.dealport.com'],
+      ['', 'https://app.dealport.com'],
+      ['   ', 'https://app.dealport.com'],
+      [undefined, 'https://app.dealport.com'],
+      [null, 'https://app.dealport.com'],
+    ];
+
+    const invalidCases = [
+      'http://app.dealport.com',
+      'http://127.0.0.1',
+      'http://127.0.0.1:8080',
+      'https://127.0.0.1',
+      'https://[::1]',
+      'https://evil.example',
+      'https://evildealport.com',
+      'https://app.dealport.com.evil.com',
+      'https://user:pass@app.dealport.com',
+      'https://user@app.dealport.com',
+      'https://@app.dealport.com',
+      'https://app.dealport.com@evil.com',
+      'https://app.dealport.com:8443',
+      'https://app.dealport.com:0443',
+      'https://app.dealport.com/api',
+      'https://app.dealport.com?next=https://evil.example',
+      'https://app.dealport.com#frag',
+      'https://app.dealport.com.',
+      'https://.dealport.com',
+      'https://-app.dealport.com',
+      'https://app-.dealport.com',
+      'https://a..dealport.com',
+      'https://app.deal\tport.com',
+      'https://app.deal\nport.com',
+      '///',
+      'not-a-url',
+      123,
+      {},
+    ];
+
+    const cred = new DealportApi();
+    assert.equal(cred.test.request.baseURL.startsWith('={{'), true);
+    const testBaseUrlExpr = cred.test.request.baseURL.slice(1);
+    const node = new Dealport();
+
+    for (const [input, expected] of validCases) {
+      assert.equal(resolveDealportBaseUrl(input), expected, `Expected valid baseUrl: ${input}`);
+      assert.equal(
+        Expression.resolveWithoutWorkflow(testBaseUrlExpr, { $credentials: { baseUrl: input } }),
+        expected,
+        `Expected credential test expression to resolve valid baseUrl: ${input}`,
+      );
+
+      let seenUrl;
+      await node.execute.call(
+        createMockExecuteContext({
+          nodeDescription: node.description,
+          credentials: { apiKey: 'dp_secret_test', baseUrl: input },
+          requestHandler: async (_credName, requestOptions) => {
+            seenUrl = requestOptions.url;
+            return { data: { available_usd: 5 } };
+          },
+          parameters: { resource: 'account', operation: 'getBalance' },
+        }),
+      );
+      assert.equal(seenUrl, `${expected}/api/v1/balance`);
+    }
+
+    for (const input of invalidCases) {
+      assert.throws(
+        () => resolveDealportBaseUrl(input),
+        `Expected resolveDealportBaseUrl to reject: ${JSON.stringify(input)}`,
+      );
+      assert.equal(
+        Expression.resolveWithoutWorkflow(testBaseUrlExpr, { $credentials: { baseUrl: input } }),
+        null,
+        `Expected credential test expression to return null for: ${JSON.stringify(input)}`,
+      );
+
+      let called = false;
+      await assert.rejects(
+        () =>
+          node.execute.call(
+            createMockExecuteContext({
+              nodeDescription: node.description,
+              credentials: { apiKey: 'dp_secret_test', baseUrl: input },
+              requestHandler: async () => {
+                called = true;
+                return {};
+              },
+              parameters: { resource: 'account', operation: 'getBalance' },
+            }),
+          ),
+        (err) => err instanceof NodeOperationError,
+      );
+      assert.equal(called, false, `HTTP request must not fire for untrusted baseUrl: ${input}`);
+    }
+  });
+
+  it('rejects non-finite, negative, or out-of-range deep research poll bounds before sending requests (DEAL2-2190)', async () => {
+    const node = new Dealport();
+    const invalidIntervals = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      'not-a-number',
+      'Infinity',
+      '-Infinity',
+      '',
+      '   ',
+      0,
+      -1,
+      -2000,
+      19,
+      60_001,
+      2_147_483_648,
+      null,
+      true,
+      false,
+      {},
+    ];
+    const invalidMaxWaits = [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      'not-a-number',
+      'Infinity',
+      '-Infinity',
+      '',
+      '   ',
+      0,
+      -1,
+      -180,
+      0.5,
+      3601,
+      1e308,
+      null,
+      true,
+      false,
+      [],
+    ];
+
+    for (const pollIntervalMs of invalidIntervals) {
+      let requestsSeen = 0;
+      await assert.rejects(
+        () =>
+          node.execute.call(
+            createMockExecuteContext({
+              nodeDescription: node.description,
+              credentials: { apiKey: 'dp_local_test', baseUrl },
+              requestHandler: async () => {
+                requestsSeen += 1;
+                return { research_id: RESEARCH_UUID, status: 'running' };
+              },
+              parameters: {
+                resource: 'company',
+                operation: 'deepResearch',
+                researchCompanyId: SAMPLE_UUID_1,
+                waitForCompletion: true,
+                pollIntervalMs,
+                maxWaitSeconds: 60,
+              },
+            }),
+          ),
+        (err) =>
+          err instanceof NodeOperationError &&
+          /Poll Interval \(Ms\) must be a finite number between 20 and 60000\./.test(err.message),
+      );
+      assert.equal(requestsSeen, 0, `Expected 0 requests for pollIntervalMs=${String(pollIntervalMs)}`);
+    }
+
+    for (const maxWaitSeconds of invalidMaxWaits) {
+      let requestsSeen = 0;
+      await assert.rejects(
+        () =>
+          node.execute.call(
+            createMockExecuteContext({
+              nodeDescription: node.description,
+              credentials: { apiKey: 'dp_local_test', baseUrl },
+              requestHandler: async () => {
+                requestsSeen += 1;
+                return { research_id: RESEARCH_UUID, status: 'running' };
+              },
+              parameters: {
+                resource: 'company',
+                operation: 'deepResearch',
+                researchCompanyId: SAMPLE_UUID_1,
+                waitForCompletion: true,
+                pollIntervalMs: 20,
+                maxWaitSeconds,
+              },
+            }),
+          ),
+        (err) =>
+          err instanceof NodeOperationError &&
+          /Max Wait \(Seconds\) must be a finite number between 1 and 3600\./.test(err.message),
+      );
+      assert.equal(requestsSeen, 0, `Expected 0 requests for maxWaitSeconds=${String(maxWaitSeconds)}`);
+    }
+
+    // Numeric strings within bounds remain accepted when waitForCompletion is true
+    let polls = 0;
+    const validRes = await node.execute.call(
+      createMockExecuteContext({
+        nodeDescription: node.description,
+        credentials: { apiKey: 'dp_local_test', baseUrl },
+        requestHandler: async (_credName, requestOptions) => {
+          polls += 1;
+          if (requestOptions.method === 'POST') {
+            return { research_id: RESEARCH_UUID, status: 'running' };
+          }
+          return { research_id: RESEARCH_UUID, status: 'done' };
+        },
+        parameters: {
+          resource: 'company',
+          operation: 'deepResearch',
+          researchCompanyId: SAMPLE_UUID_1,
+          waitForCompletion: true,
+          pollIntervalMs: '20',
+          maxWaitSeconds: '5',
+        },
+      }),
+    );
+    assert.equal(polls, 2);
+    assert.equal(validRes[0][0].json.status, 'done');
+
+    // waitForCompletion=false does not require poll bounds
+    let fireAndForgetCalls = 0;
+    const noWaitRes = await node.execute.call(
+      createMockExecuteContext({
+        nodeDescription: node.description,
+        credentials: { apiKey: 'dp_local_test', baseUrl },
+        requestHandler: async () => {
+          fireAndForgetCalls += 1;
+          return { research_id: RESEARCH_UUID, status: 'running' };
+        },
+        parameters: {
+          resource: 'company',
+          operation: 'deepResearch',
+          researchCompanyId: SAMPLE_UUID_1,
+          waitForCompletion: false,
+          pollIntervalMs: 'not-a-number',
+          maxWaitSeconds: 'not-a-number',
+        },
+      }),
+    );
+    assert.equal(fireAndForgetCalls, 1);
+    assert.equal(noWaitRes[0][0].json.status, 'running');
   });
 });

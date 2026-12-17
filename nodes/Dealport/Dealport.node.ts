@@ -10,8 +10,13 @@ import type {
   JsonObject,
 } from 'n8n-workflow';
 import { NodeApiError, NodeConnectionTypes, NodeOperationError } from 'n8n-workflow';
+import { resolveDealportBaseUrl } from '../../credentials/dealportBaseUrl';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MIN_POLL_INTERVAL_MS = 20;
+const MAX_POLL_INTERVAL_MS = 60_000;
+const MIN_MAX_WAIT_SECONDS = 1;
+const MAX_WAIT_SECONDS = 3600;
 
 function splitCsvList(raw: unknown): string[] {
   if (Array.isArray(raw)) {
@@ -33,6 +38,21 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function parsePollBound(raw: unknown, label: string, min: number, max: number): number {
+  const message = `${label} must be a finite number between ${min} and ${max}.`;
+  if (typeof raw !== 'number' && typeof raw !== 'string') {
+    throw new Error(message);
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    throw new Error(message);
+  }
+  const value = typeof raw === 'number' ? raw : Number(raw);
+  if (!Number.isFinite(value) || value < min || value > max) {
+    throw new Error(message);
+  }
+  return value;
+}
+
 async function dealportApiRequest(
   context: IExecuteFunctions,
   method: IHttpRequestMethods,
@@ -41,11 +61,15 @@ async function dealportApiRequest(
   body?: IDataObject,
 ): Promise<IDataObject> {
   const credentials = await context.getCredentials('dealportApi');
-  const rawBaseUrl =
-    typeof credentials?.baseUrl === 'string' && credentials.baseUrl.trim()
-      ? credentials.baseUrl.trim()
-      : 'https://app.dealport.com';
-  const baseUrl = rawBaseUrl.replace(/\/+$/, '');
+  let baseUrl: string;
+  try {
+    baseUrl = resolveDealportBaseUrl(credentials?.baseUrl);
+  } catch (error) {
+    throw new NodeOperationError(
+      context.getNode(),
+      error instanceof Error ? error.message : 'Invalid Dealport Base URL.',
+    );
+  }
 
   const options: IHttpRequestOptions = {
     method,
@@ -971,7 +995,8 @@ export class Dealport implements INodeType {
         name: 'pollIntervalMs',
         type: 'number',
         typeOptions: {
-          minValue: 20,
+          minValue: MIN_POLL_INTERVAL_MS,
+          maxValue: MAX_POLL_INTERVAL_MS,
         },
         default: 2000,
         displayOptions: {
@@ -981,14 +1006,15 @@ export class Dealport implements INodeType {
             waitForCompletion: [true],
           },
         },
-        description: 'Milliseconds between research status polls',
+        description: 'Milliseconds between research status polls (20 to 60000)',
       },
       {
         displayName: 'Max Wait (Seconds)',
         name: 'maxWaitSeconds',
         type: 'number',
         typeOptions: {
-          minValue: 1,
+          minValue: MIN_MAX_WAIT_SECONDS,
+          maxValue: MAX_WAIT_SECONDS,
         },
         default: 180,
         displayOptions: {
@@ -998,7 +1024,7 @@ export class Dealport implements INodeType {
             waitForCompletion: [true],
           },
         },
-        description: 'Maximum seconds to wait for deep research completion before timing out',
+        description: 'Maximum seconds to wait for deep research completion before timing out (1 to 3600)',
       },
 
       // ------------------------------------------------------------------
@@ -1663,21 +1689,39 @@ export class Dealport implements INodeType {
                 itemIndex: i,
               });
             }
-            let current = await dealportApiRequest(this, 'POST', '/api/v1/research', {}, {
-              company_id: companyId,
-            });
             const waitForCompletion = Boolean(
               this.getNodeParameter('waitForCompletion', i, false),
             );
+            let pollConfig: { intervalMs: number; maxWaitSeconds: number } | undefined;
             if (waitForCompletion) {
-              const intervalMs = Math.max(
-                20,
-                Number(this.getNodeParameter('pollIntervalMs', i, 2000)),
-              );
-              const maxWaitSeconds = Math.max(
-                1,
-                Number(this.getNodeParameter('maxWaitSeconds', i, 180)),
-              );
+              try {
+                pollConfig = {
+                  intervalMs: parsePollBound(
+                    this.getNodeParameter('pollIntervalMs', i, 2000),
+                    'Poll Interval (Ms)',
+                    MIN_POLL_INTERVAL_MS,
+                    MAX_POLL_INTERVAL_MS,
+                  ),
+                  maxWaitSeconds: parsePollBound(
+                    this.getNodeParameter('maxWaitSeconds', i, 180),
+                    'Max Wait (Seconds)',
+                    MIN_MAX_WAIT_SECONDS,
+                    MAX_WAIT_SECONDS,
+                  ),
+                };
+              } catch (error) {
+                throw new NodeOperationError(
+                  this.getNode(),
+                  error instanceof Error ? error.message : 'Invalid deep research polling bounds.',
+                  { itemIndex: i },
+                );
+              }
+            }
+            let current = await dealportApiRequest(this, 'POST', '/api/v1/research', {}, {
+              company_id: companyId,
+            });
+            if (pollConfig) {
+              const { intervalMs, maxWaitSeconds } = pollConfig;
               const deadline = Date.now() + maxWaitSeconds * 1000;
               const getStatus = (payload: IDataObject): string => {
                 const nested = payload.data as IDataObject | undefined;
@@ -1689,14 +1733,15 @@ export class Dealport implements INodeType {
               };
               const researchId = getResearchId(current);
               while (researchId && getStatus(current) === 'running') {
-                if (Date.now() >= deadline) {
+                const remainingMs = deadline - Date.now();
+                if (!Number.isFinite(remainingMs) || remainingMs <= 0) {
                   throw new NodeOperationError(
                     this.getNode(),
                     `Timed out waiting for Dealport research ${researchId} after ${maxWaitSeconds}s.`,
                     { itemIndex: i },
                   );
                 }
-                await sleepMs(intervalMs);
+                await sleepMs(Math.min(intervalMs, remainingMs));
                 current = await dealportApiRequest(
                   this,
                   'GET',
